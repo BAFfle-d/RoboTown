@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ProceduralTextures } from '../textures';
 import { groundHeightAt, isLakeWater, lakeSignedDistance } from '../worldLogic';
+import { DISTRICTS, DUCKY_DOCKS, RIVER_INNER, RIVER_OUTER, TRAIN_STATIONS } from '../worldData';
 
 export interface EnvHandles {
   waterMesh: THREE.Mesh;
@@ -100,6 +101,74 @@ export function buildRoboTownEnvironment(
   waterMesh.position.set(24, -0.05, 48);
   waterMesh.receiveShadow = true;
   scene.add(waterMesh);
+
+  // --- 3b. RoboDucky River ring around the edge of town ---
+  const riverMesh = new THREE.Mesh(new THREE.RingGeometry(RIVER_INNER - 1.2, RIVER_OUTER + 1.2, 128, 1), waterMat);
+  riverMesh.rotation.x = -Math.PI / 2;
+  riverMesh.position.y = -0.06;
+  riverMesh.receiveShadow = true;
+  scene.add(riverMesh);
+
+  // --- 3c. Train platforms (one per district) ---
+  const platformStone = new THREE.MeshStandardMaterial({ color: 0xe9dfca, roughness: 0.8 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x6d5b4a, roughness: 0.7, metalness: 0.3 });
+  for (const st of TRAIN_STATIONS) {
+    const color = new THREE.Color(DISTRICTS.find((d) => d.id === st.district)?.color ?? '#2f6ea8');
+    const accent = new THREE.MeshStandardMaterial({ color, roughness: 0.5 });
+    const g = new THREE.Group();
+    g.position.set(st.pos.x, groundHeightAt(st.pos.x, st.pos.z), st.pos.z);
+    g.rotation.y = st.facing;
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.45, 0.28, 24), platformStone);
+    pad.position.y = 0.14;
+    pad.receiveShadow = true;
+    const stripe = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.09, 6, 32), accent);
+    stripe.rotation.x = Math.PI / 2;
+    stripe.position.y = 0.3;
+    g.add(pad, stripe);
+    // Two short rails running past the platform
+    for (const sx of [-0.55, 0.55]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 6.4), railMat);
+      rail.position.set(3.1 + sx, 0.08, 0);
+      g.add(rail);
+    }
+    // Canopy on two posts
+    for (const sz of [-1.3, 1.3]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.7, 8), railMat);
+      post.position.set(-1.4, 1.5, sz);
+      g.add(post);
+    }
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 3.2), accent);
+    roof.position.set(-1.2, 2.88, 0);
+    roof.castShadow = true;
+    g.add(roof);
+    scene.add(g);
+  }
+
+  // --- 3d. RoboDucky landings: a little jetty from the bank into the water ---
+  const jettyWood = new THREE.MeshStandardMaterial({ color: 0xa67c52, roughness: 0.85 });
+  const duckYellow = new THREE.MeshStandardMaterial({ color: 0xf4be2d, roughness: 0.45 });
+  for (const dock of DUCKY_DOCKS) {
+    const flagPost = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.4, 8), jettyWood);
+    flagPost.position.set(dock.pos.x, groundHeightAt(dock.pos.x, dock.pos.z) + 1.2, dock.pos.z);
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.8), duckYellow);
+    flag.position.set(dock.pos.x, groundHeightAt(dock.pos.x, dock.pos.z) + 2.15, dock.pos.z + 0.4);
+    scene.add(flagPost, flag);
+    // The Cove landing uses the existing boardwalk pier
+    if (dock.id === 'dock-cove') continue;
+    const dx = dock.waterPos.x - dock.pos.x;
+    const dz = dock.waterPos.z - dock.pos.z;
+    const len = Math.hypot(dx, dz);
+    const jetty = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.2, len + 1.2), jettyWood);
+    jetty.position.set(
+      (dock.pos.x + dock.waterPos.x) / 2,
+      Math.max(0.35, groundHeightAt(dock.pos.x, dock.pos.z) + 0.1),
+      (dock.pos.z + dock.waterPos.z) / 2,
+    );
+    jetty.rotation.y = Math.atan2(dx, dz);
+    jetty.receiveShadow = true;
+    jetty.castShadow = true;
+    scene.add(jetty);
+  }
 
   // --- 4. Curved Limestone Pathways connecting all 4 Districts ---
   const pathMat = new THREE.MeshStandardMaterial({
@@ -473,6 +542,9 @@ export function buildRoboTownEnvironment(
     if (Math.abs(x) < 12 && z > 8 && z < 32) continue;
     if (Math.hypot(x + 29, z + 12) < 15.5) continue;
     if (Math.hypot(x - 28, z + 14) < 15.5) continue;
+    // Keep train platforms and RoboDucky landings clear
+    if (TRAIN_STATIONS.some((st) => Math.hypot(x - st.pos.x, z - st.pos.z) < 5)) continue;
+    if (DUCKY_DOCKS.some((d) => Math.hypot(x - d.pos.x, z - d.pos.z) < 6)) continue;
     if (Math.hypot(x - 16, z - 27) < 13.5) continue;
     treeCoords.push([x, z, 0.82 + rand() * 0.36]);
   }

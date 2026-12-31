@@ -106,7 +106,7 @@ class RoboTownAudio {
     } else if (kind === 'vetbot') {
       this.playTone(494, 587, 0.14, 'sine', 0.08, 0);
       this.playTone(587, 740, 0.2, 'sine', 0.08, 0.13);
-    } else if (kind === 'mayor') {
+    } else if (kind === 'recruiter') {
       this.playTone(392, 392, 0.12, 'triangle', 0.08, 0);
       this.playTone(494, 587, 0.22, 'triangle', 0.08, 0.12);
     } else {
