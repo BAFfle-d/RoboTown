@@ -95,8 +95,13 @@ export class RoboTownEngine {
   private camPitch = 0.34;
   private camDist = 13.5;
   private isDragging = false;
+  private dragPointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  // Active canvas pointers (for two-finger pinch zoom on phones/tablets)
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartCamDist = 0;
   private camPosCur = new THREE.Vector3(0, 12, 32);
   private camLookCur = new THREE.Vector3(0, 3, -6);
 
@@ -109,6 +114,9 @@ export class RoboTownEngine {
   // Inputs
   private keys = new Set<string>();
   private pendingJump = false;
+  // On-screen joystick input (-1..1). y < 0 means forward.
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
 
   constructor(
     container: HTMLElement,
@@ -314,29 +322,81 @@ export class RoboTownEngine {
   private handleBlur = () => {
     this.keys.clear();
     this.isDragging = false;
+    this.dragPointerId = null;
+    this.activePointers.clear();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
   };
 
   private handlePointerDown = (e: PointerEvent) => {
     if (this.mode !== 'playing') return;
-    this.isDragging = true;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     soundFx.unlock();
+
+    if (this.activePointers.size === 2) {
+      // Second finger down: switch from camera drag to pinch zoom
+      const [a, b] = Array.from(this.activePointers.values());
+      this.pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      this.pinchStartCamDist = this.camDist;
+      this.isDragging = false;
+      this.dragPointerId = null;
+      return;
+    }
+
+    if (this.activePointers.size === 1) {
+      this.isDragging = true;
+      this.dragPointerId = e.pointerId;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
   };
 
   private handlePointerMove = (e: PointerEvent) => {
-    if (!this.isDragging || this.mode !== 'playing') return;
+    if (this.mode !== 'playing') return;
+    if (this.activePointers.has(e.pointerId)) {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+      const [a, b] = Array.from(this.activePointers.values());
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      this.camDist = THREE.MathUtils.clamp(this.pinchStartCamDist * (this.pinchStartDist / d), 7.5, 24);
+      return;
+    }
+
+    if (!this.isDragging || e.pointerId !== this.dragPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.camYaw -= dx * 0.0065;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.14, 0.92);
+    const touchBoost = e.pointerType === 'touch' ? 1.35 : 1;
+    this.camYaw -= dx * 0.0065 * touchBoost;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045 * touchBoost, 0.14, 0.92);
   };
 
-  private handlePointerUp = () => {
-    this.isDragging = false;
+  private handlePointerUp = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) this.pinchStartDist = 0;
+    if (e.pointerId === this.dragPointerId || this.activePointers.size === 0) {
+      this.isDragging = false;
+      this.dragPointerId = null;
+    }
   };
+
+  /** On-screen joystick for phones and tablets. x: -1 left .. 1 right, y: -1 forward .. 1 back. */
+  public setVirtualMove(x: number, y: number) {
+    const len = Math.hypot(x, y);
+    const scale = len > 1 ? 1 / len : 1;
+    this.virtualMoveX = x * scale;
+    this.virtualMoveY = y * scale;
+  }
+
+  /** On-screen Hop button. */
+  public triggerJump() {
+    if (this.mode !== 'playing') return;
+    soundFx.unlock();
+    this.pendingJump = true;
+  }
 
   private handleWheel = (e: WheelEvent) => {
     if (this.mode !== 'playing') return;
@@ -357,6 +417,9 @@ export class RoboTownEngine {
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    // Stop the browser from scrolling or zooming the page when fingers drag the 3D view
+    canvas.style.touchAction = 'none';
     canvas.addEventListener('wheel', this.handleWheel, { passive: true });
     canvas.addEventListener('webglcontextlost', this.handleContextLost);
   }
@@ -366,6 +429,8 @@ export class RoboTownEngine {
     document.body.dataset.state = nextMode === 'victory' ? 'gameover' : nextMode;
     if (nextMode === 'playing') {
       this.keys.clear();
+      this.virtualMoveX = 0;
+      this.virtualMoveY = 0;
       soundFx.unlock();
     }
     this.pushHud(true);
@@ -590,8 +655,13 @@ export class RoboTownEngine {
     if (this.keys.has('KeyQ')) this.camYaw += 1.65 * dt;
     if (this.keys.has('KeyE')) this.camYaw -= 1.65 * dt;
 
+    // Blend in the on-screen joystick (analog: a light push walks, a full push runs)
+    ix += this.virtualMoveX;
+    iz += this.virtualMoveY;
+
     const inputLen = Math.hypot(ix, iz);
-    if (inputLen > 0) {
+    if (inputLen > 0.08) {
+      const strength = Math.min(1, inputLen);
       ix /= inputLen;
       iz /= inputLen;
 
@@ -603,7 +673,7 @@ export class RoboTownEngine {
 
       const moveX = rightX * ix - fwdX * iz;
       const moveZ = rightZ * ix - fwdZ * iz;
-      const speed = 10.5;
+      const speed = 10.5 * strength;
 
       let nx = this.playerX + moveX * speed * dt;
       let nz = this.playerZ + moveZ * speed * dt;
@@ -918,6 +988,7 @@ export class RoboTownEngine {
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     canvas.removeEventListener('wheel', this.handleWheel);
     canvas.removeEventListener('webglcontextlost', this.handleContextLost);
     this.textures.dispose();

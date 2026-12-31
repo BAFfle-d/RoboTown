@@ -6,6 +6,7 @@ import { worldToMapCoord } from '../world/worldLogic';
 
 interface SanctuaryHudProps {
   hud: HudSnapshot;
+  isTouch?: boolean;
   onInteract: () => void;
   onOpenBook: (tab: BookTab) => void;
   onTeleport: (id: DistrictId) => void;
@@ -17,6 +18,7 @@ interface SanctuaryHudProps {
 
 export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
   hud,
+  isTouch = false,
   onInteract,
   onOpenBook,
   onTeleport,
@@ -25,7 +27,8 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
   onPause,
   onDismissToast,
 }) => {
-  const [dockOpen, setDockOpen] = useState(true);
+  // On phones the travel dock starts folded so it doesn't cover the Hop button
+  const [dockOpen, setDockOpen] = useState(!isTouch);
   const currentDistrict = DISTRICTS.find((d) => d.id === hud.district) ?? DISTRICTS[0];
   const greetedSet = new Set(hud.greetedIds);
   const collectedSet = new Set(hud.collectedMemoryIds);
@@ -161,7 +164,7 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
 
       {/* Contextual Bottom-Center Interact Prompt */}
       {hud.nearby && (
-        <div className="absolute bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-2">
+        <div className={`absolute ${isTouch ? 'bottom-32' : 'bottom-24 md:bottom-8'} left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-2`}>
           <button
             type="button"
             onClick={(e) => {
@@ -170,7 +173,8 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
             }}
             className="px-5 py-2.5 rounded-2xl font-display font-semibold text-sm md:text-base text-[#1d312c] bg-[#f4be2d] border-2 border-[#1d312c] storybook-shadow hover:bg-[#ffd04d] active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
           >
-            [F] {hud.nearby.actionLabel}
+            {isTouch ? '' : '[F] '}
+            {hud.nearby.actionLabel}
           </button>
           {hud.nearby.storyTab && (
             <button
@@ -185,8 +189,14 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
       )}
 
       {/* Bottom-Left Circular Great Lakes Minimap */}
-      <div className="hidden sm:block absolute bottom-5 left-5 pointer-events-auto">
-        <div className="storybook-card rounded-full p-2 w-[148px] h-[148px] flex items-center justify-center relative">
+      <div
+        className={`hidden sm:block absolute pointer-events-auto ${isTouch ? 'top-28 left-4' : 'bottom-5 left-5'}`}
+      >
+        <div
+          className={`storybook-card rounded-full p-2 flex items-center justify-center relative ${
+            isTouch ? 'w-[116px] h-[116px]' : 'w-[148px] h-[148px]'
+          }`}
+        >
           <svg viewBox="0 0 128 128" className="w-full h-full rounded-full bg-[#87c779]" role="img" aria-label="RoboTown Sanctuary Map">
             {/* Great Lakes cove water */}
             <circle cx="96" cy="116" r="34" fill="#35aac2" />
@@ -218,7 +228,11 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
       </div>
 
       {/* Collapsible Bottom-Right Quick-Travel & Sky Mood Dock */}
-      <div className="absolute bottom-4 right-4 md:bottom-5 md:right-5 pointer-events-auto flex flex-col items-end gap-1.5">
+      <div
+        className={`absolute pointer-events-auto flex flex-col items-end gap-1.5 ${
+          isTouch ? 'top-16 right-3 sm:top-[4.5rem] sm:right-4' : 'bottom-4 right-4 md:bottom-5 md:right-5'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}

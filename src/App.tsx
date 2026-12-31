@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SanctuaryHud } from './components/SanctuaryHud';
 import { StatusModal } from './components/StatusModal';
 import { StoryBookModal } from './components/StoryBookModal';
 import { TitleOverlay } from './components/TitleOverlay';
+import { TouchControls, detectTouchDevice } from './components/TouchControls';
 import { RoboTownEngine } from './world/RoboTownEngine';
 import type { BookTab, DistrictId, HudSnapshot, TimeOfDay } from './world/types';
 
@@ -27,6 +28,24 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [bookTab, setBookTab] = useState<BookTab | null>(null);
+  const [isTouch, setIsTouch] = useState<boolean>(() => detectTouchDevice());
+
+  // Switch to touch controls the first time a finger touches the screen (covers touch laptops)
+  useEffect(() => {
+    if (isTouch) return;
+    const onPointer = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') setIsTouch(true);
+    };
+    window.addEventListener('pointerdown', onPointer);
+    return () => window.removeEventListener('pointerdown', onPointer);
+  }, [isTouch]);
+
+  const handleVirtualMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setVirtualMove(x, y);
+  }, []);
+  const handleVirtualJump = useCallback(() => {
+    engineRef.current?.triggerJump();
+  }, []);
 
   const bookTabRef = useRef<BookTab | null>(null);
   bookTabRef.current = bookTab;
@@ -138,13 +157,14 @@ export default function App() {
 
       {/* Title Screen over Live World Camera Tour */}
       {hud.mode === 'title' && !bookTab && (
-        <TitleOverlay onStart={handleStart} onOpenBook={handleOpenBook} />
+        <TitleOverlay onStart={handleStart} onOpenBook={handleOpenBook} isTouch={isTouch} />
       )}
 
       {/* Active Playing HUD */}
       {hud.mode === 'playing' && (
         <SanctuaryHud
           hud={hud}
+          isTouch={isTouch}
           onInteract={() => engineRef.current?.triggerInteract()}
           onOpenBook={handleOpenBook}
           onTeleport={handleTeleport}
@@ -153,6 +173,13 @@ export default function App() {
           onPause={() => engineRef.current?.setMode('paused')}
           onDismissToast={() => engineRef.current?.dismissToast()}
         />
+      )}
+
+      {/* Phone & tablet joystick + Hop button */}
+      {hud.mode === 'playing' && isTouch && !bookTab && (
+        <div className="fixed inset-0 z-[9] pointer-events-none">
+          <TouchControls onMove={handleVirtualMove} onJump={handleVirtualJump} />
+        </div>
       )}
 
       {/* Pause & Victory Status Modals */}
