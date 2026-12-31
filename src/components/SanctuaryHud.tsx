@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, Pause, Volume2, VolumeX } from 'lucide-react';
 import type { BookTab, DistrictId, HudSnapshot, TimeOfDay } from '../world/types';
-import { DISTRICTS, LIGHTING_PRESETS, MEMORIES, RESIDENTS } from '../world/worldData';
-import { worldToMapCoord } from '../world/worldLogic';
+import { DISTRICTS, DUCKY_DOCKS, LIGHTING_PRESETS, MEMORIES, RESIDENTS, TRAIN_STATIONS } from '../world/worldData';
+import { canTrainHop, earnedTier, getJob, worldToMapCoord } from '../world/worldLogic';
 
 interface SanctuaryHudProps {
   hud: HudSnapshot;
+  isTouch?: boolean;
   onInteract: () => void;
   onOpenBook: (tab: BookTab) => void;
   onTeleport: (id: DistrictId) => void;
@@ -13,10 +14,12 @@ interface SanctuaryHudProps {
   onToggleMute: () => void;
   onPause: () => void;
   onDismissToast: () => void;
+  onSkipRide: () => void;
 }
 
 export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
   hud,
+  isTouch = false,
   onInteract,
   onOpenBook,
   onTeleport,
@@ -24,8 +27,13 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
   onToggleMute,
   onPause,
   onDismissToast,
+  onSkipRide,
 }) => {
-  const [dockOpen, setDockOpen] = useState(true);
+  const job = getJob(hud.job.family, hud.job.tier);
+  const upgradeReady =
+    hud.job.tier < 3 && earnedTier(hud.greetedIds.length + hud.collectedMemoryIds.length) > hud.job.tier;
+  // On phones the travel dock starts folded so it doesn't cover the Hop button
+  const [dockOpen, setDockOpen] = useState(!isTouch);
   const currentDistrict = DISTRICTS.find((d) => d.id === hud.district) ?? DISTRICTS[0];
   const greetedSet = new Set(hud.greetedIds);
   const collectedSet = new Set(hud.collectedMemoryIds);
@@ -77,7 +85,15 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
 
         <div className="px-1.5 text-[11px] sm:text-xs font-semibold text-[#faf6ee]" style={{ textShadow: '0 1px 4px rgba(15,35,30,0.75)' }}>
           {currentDistrict.name}
+          <span className="block font-normal">
+            {job.title} · Level {hud.job.tier}
+          </span>
         </div>
+        {upgradeReady && (
+          <div className="storybook-card rounded-xl px-2.5 py-1 text-[11px] sm:text-xs font-display font-semibold text-[#c98830] max-w-[200px]">
+            Upgrade ready! Visit Cogsworth in Central RoboTown.
+          </div>
+        )}
       </div>
 
       {/* Top-Right Utility Controls */}
@@ -159,9 +175,27 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
         </div>
       )}
 
+      {/* Ride in progress */}
+      {hud.riding !== 'none' && (
+        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 pointer-events-auto flex flex-col items-center gap-2">
+          <div className="storybook-card rounded-2xl px-5 py-3 font-display font-semibold text-base text-[#1d312c] whitespace-nowrap">
+            {hud.riding === 'train' ? 'Riding the RoboTown train...' : 'Swimming with a RoboDucky...'}
+          </div>
+          {hud.riding === 'ducky' && (
+            <button
+              type="button"
+              onClick={onSkipRide}
+              className="storybook-card rounded-xl px-3 py-1.5 text-xs font-semibold text-[#364d47] hover:bg-[#fffdf8]"
+            >
+              Skip to the landing
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Contextual Bottom-Center Interact Prompt */}
       {hud.nearby && (
-        <div className="absolute bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-2">
+        <div className={`absolute ${isTouch ? 'bottom-32' : 'bottom-24 md:bottom-8'} left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-2`}>
           <button
             type="button"
             onClick={(e) => {
@@ -170,7 +204,8 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
             }}
             className="px-5 py-2.5 rounded-2xl font-display font-semibold text-sm md:text-base text-[#1d312c] bg-[#f4be2d] border-2 border-[#1d312c] storybook-shadow hover:bg-[#ffd04d] active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
           >
-            [F] {hud.nearby.actionLabel}
+            {isTouch ? '' : '[F] '}
+            {hud.nearby.actionLabel}
           </button>
           {hud.nearby.storyTab && (
             <button
@@ -185,11 +220,29 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
       )}
 
       {/* Bottom-Left Circular Great Lakes Minimap */}
-      <div className="hidden sm:block absolute bottom-5 left-5 pointer-events-auto">
-        <div className="storybook-card rounded-full p-2 w-[148px] h-[148px] flex items-center justify-center relative">
+      <div
+        className={`hidden sm:block absolute pointer-events-auto ${isTouch ? 'top-28 left-4' : 'bottom-5 left-5'}`}
+      >
+        <div
+          className={`storybook-card rounded-full p-2 flex items-center justify-center relative ${
+            isTouch ? 'w-[116px] h-[116px]' : 'w-[148px] h-[148px]'
+          }`}
+        >
           <svg viewBox="0 0 128 128" className="w-full h-full rounded-full bg-[#87c779]" role="img" aria-label="RoboTown Sanctuary Map">
             {/* Great Lakes cove water */}
             <circle cx="96" cy="116" r="34" fill="#35aac2" />
+            {/* RoboDucky river ring */}
+            <circle cx="64" cy="64" r={(57.5 / 52) * 54} fill="none" stroke="#35aac2" strokeWidth="6" opacity="0.85" />
+            {/* Train platforms */}
+            {TRAIN_STATIONS.map((st) => {
+              const p = worldToMapCoord(st.pos.x, st.pos.z, 128, 52);
+              return <rect key={st.district} x={p.mx - 2.5} y={p.my - 2.5} width="5" height="5" fill="#1d312c" />;
+            })}
+            {/* Ducky landings */}
+            {DUCKY_DOCKS.map((d) => {
+              const p = worldToMapCoord(d.pos.x, d.pos.z, 128, 52);
+              return <circle key={d.id} cx={p.mx} cy={p.my} r="2.6" fill="#f4be2d" stroke="#1d312c" strokeWidth="0.8" />;
+            })}
             {/* Trails */}
             <path d="M64 82 L64 64 L32 50 M64 64 L98 48 M64 74 L84 96" stroke="#ebe0c7" strokeWidth="5" fill="none" strokeLinecap="round" />
             {/* District markers */}
@@ -218,7 +271,11 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
       </div>
 
       {/* Collapsible Bottom-Right Quick-Travel & Sky Mood Dock */}
-      <div className="absolute bottom-4 right-4 md:bottom-5 md:right-5 pointer-events-auto flex flex-col items-end gap-1.5">
+      <div
+        className={`absolute pointer-events-auto flex flex-col items-end gap-1.5 ${
+          isTouch ? 'top-16 right-3 sm:top-[4.5rem] sm:right-4' : 'bottom-4 right-4 md:bottom-5 md:right-5'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}
@@ -232,23 +289,33 @@ export const SanctuaryHud: React.FC<SanctuaryHudProps> = ({
         {dockOpen && (
           <div className="storybook-card rounded-2xl p-2.5 flex flex-col gap-2 max-w-[330px]">
             <div className="flex flex-wrap gap-1">
+              <div className="w-full text-[10px] font-bold uppercase tracking-wider text-[#546e66]">
+                Train · one stop at a time
+              </div>
               {DISTRICTS.map((d) => {
                 const active = hud.district === d.id;
+                const oneHop = canTrainHop(hud.district, d.id);
+                const disabled = hud.riding !== 'none' || (!active && !oneHop);
                 return (
                   <button
                     key={d.id}
                     type="button"
+                    disabled={disabled}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onTeleport(d.id);
                     }}
+                    title={!active && !oneHop ? 'Change trains at Central RoboTown' : undefined}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-display font-semibold transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-[#2f6ea8] text-[#faf6ee]'
-                        : 'bg-[#ede5d4] text-[#1d312c] hover:bg-[#e1d6be]'
+                        : disabled
+                          ? 'bg-[#ede5d4] text-[#9aa8a2] cursor-not-allowed'
+                          : 'bg-[#ede5d4] text-[#1d312c] hover:bg-[#e1d6be]'
                     }`}
                   >
                     {d.shortName}
+                    {!active && !oneHop ? ' (via Central)' : ''}
                   </button>
                 );
               })}

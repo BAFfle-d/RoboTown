@@ -1,12 +1,24 @@
 import type {
+  BotFamily,
   DistrictId,
+  DuckyDockSpec,
   InteractableHint,
+  JobSpec,
   MemorySpec,
   ObstacleCollider,
   ResidentSpec,
+  TrainStationSpec,
   Vec2,
 } from './types';
-import { DISTRICTS, WORLD_RADIUS } from './worldData';
+import {
+  DISTRICTS,
+  JOBS,
+  RIVER_INNER,
+  RIVER_MID,
+  RIVER_OUTER,
+  STAMPS_FOR_TIER,
+  WORLD_RADIUS,
+} from './worldData';
 
 /**
  * Returns the gentle elevation of RoboTown terrain at (x, z).
@@ -45,7 +57,31 @@ export function groundHeightAt(x: number, z: number): number {
     h = h * (1 - blend) + 0.22 * blend;
   }
 
+  // Carve the RoboDucky river ring around the edge of town
+  const riverDepth = riverInsideDistance(x, z);
+  if (riverDepth > -2.2) {
+    const bed = -1.25;
+    if (riverDepth >= 0.8) {
+      h = bed;
+    } else {
+      const t = (riverDepth + 2.2) / 3.0; // 0 at top of bank, 1 at river bed
+      h = h * (1 - t) + bed * t;
+    }
+  }
+
   return h;
+}
+
+/**
+ * Positive inside the river ring (how far in from the nearest bank), negative on land.
+ */
+export function riverInsideDistance(x: number, z: number): number {
+  const d = Math.hypot(x, z);
+  return Math.min(d - RIVER_INNER, RIVER_OUTER - d);
+}
+
+export function isRiverWater(x: number, z: number): boolean {
+  return riverInsideDistance(x, z) > 0.6;
 }
 
 /**
@@ -62,7 +98,7 @@ export function lakeSignedDistance(x: number, z: number): number {
 }
 
 export function isLakeWater(x: number, z: number): boolean {
-  return lakeSignedDistance(x, z) < -0.6;
+  return lakeSignedDistance(x, z) < -0.6 || isRiverWater(x, z);
 }
 
 export function clampToPlayableArea(pos: Vec2, maxRadius = WORLD_RADIUS - 12): Vec2 {
@@ -131,8 +167,36 @@ export function getNearestInteractable(
   memories: MemorySpec[],
   collectedMemoryIds: Set<string>,
   greetedIds: Set<string>,
+  stations: TrainStationSpec[] = [],
+  docks: DuckyDockSpec[] = [],
 ): InteractableHint | null {
   let best: InteractableHint | null = null;
+
+  for (const st of stations) {
+    const dist = Math.hypot(playerPos.x - st.pos.x, playerPos.z - st.pos.z);
+    if (dist <= 3.0 && (!best || dist < best.distance)) {
+      best = {
+        kind: 'station',
+        id: st.district,
+        title: st.name,
+        actionLabel: `Board the train at ${st.name}`,
+        distance: dist,
+      };
+    }
+  }
+
+  for (const dock of docks) {
+    const dist = Math.hypot(playerPos.x - dock.pos.x, playerPos.z - dock.pos.z);
+    if (dist <= 3.4 && (!best || dist < best.distance)) {
+      best = {
+        kind: 'dock',
+        id: dock.id,
+        title: dock.name,
+        actionLabel: 'Ride a RoboDucky',
+        distance: dist,
+      };
+    }
+  }
 
   for (const mem of memories) {
     if (collectedMemoryIds.has(mem.id)) continue;
@@ -213,4 +277,129 @@ export function normalizeAngleDiff(target: number, current: number): number {
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
+}
+
+// ---------------------------------------------------------------------------
+// Train: one hop at a time. Central RoboTown is the hub.
+// ---------------------------------------------------------------------------
+
+/** Where the train can take you from a district in a single hop. */
+export function trainDestinationsFrom(from: DistrictId): DistrictId[] {
+  if (from === 'plaza') {
+    return DISTRICTS.filter((d) => d.id !== 'plaza').map((d) => d.id);
+  }
+  return ['plaza'];
+}
+
+export function canTrainHop(from: DistrictId, to: DistrictId): boolean {
+  return from !== to && trainDestinationsFrom(from).includes(to);
+}
+
+/**
+ * The stop the train actually goes to when you ask for `to`.
+ * If it is more than one hop away you ride to Central RoboTown first.
+ */
+export function nextTrainStop(from: DistrictId, to: DistrictId): DistrictId {
+  if (from === to) return to;
+  return canTrainHop(from, to) ? to : 'plaza';
+}
+
+// ---------------------------------------------------------------------------
+// RoboDucky river rides
+// ---------------------------------------------------------------------------
+
+function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/**
+ * Water path a RoboDucky swims from one dock to another:
+ * out to the middle of the river, around the ring the short way, then in to the far dock.
+ */
+export function duckyRoute(from: DuckyDockSpec, to: DuckyDockSpec, stepRadians = 0.08): Vec2[] {
+  const pts: Vec2[] = [{ ...from.waterPos }];
+  const a0 = Math.atan2(from.waterPos.z, from.waterPos.x);
+  const a1 = Math.atan2(to.waterPos.z, to.waterPos.x);
+  const sweep = wrapAngle(a1 - a0);
+  const steps = Math.max(2, Math.ceil(Math.abs(sweep) / stepRadians));
+  for (let i = 0; i <= steps; i++) {
+    const a = a0 + (sweep * i) / steps;
+    pts.push({ x: Math.cos(a) * RIVER_MID, z: Math.sin(a) * RIVER_MID });
+  }
+  pts.push({ ...to.waterPos });
+  return pts;
+}
+
+export function pathLength(pts: Vec2[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) {
+    len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  }
+  return len;
+}
+
+/** Point and heading at distance `s` along a polyline. */
+export function samplePath(pts: Vec2[], s: number): { x: number; z: number; heading: number; done: boolean } {
+  let remaining = Math.max(0, s);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const seg = Math.hypot(b.x - a.x, b.z - a.z);
+    if (remaining <= seg || i === pts.length - 1) {
+      const t = seg > 0 ? Math.min(1, remaining / seg) : 1;
+      return {
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+        heading: Math.atan2(b.x - a.x, b.z - a.z),
+        done: i === pts.length - 1 && remaining >= seg,
+      };
+    }
+    remaining -= seg;
+  }
+  const last = pts[pts.length - 1];
+  return { x: last.x, z: last.z, heading: 0, done: true };
+}
+
+// ---------------------------------------------------------------------------
+// Jobs and bot upgrades (offered only by Cogsworth, the robo-recruiter)
+// ---------------------------------------------------------------------------
+
+export function getJob(family: BotFamily, tier: 1 | 2 | 3): JobSpec {
+  return JOBS.find((j) => j.family === family && j.tier === tier) ?? JOBS[0];
+}
+
+/** Highest tier a player's stamps (friends greeted + memories found) have earned. */
+export function earnedTier(stamps: number): 1 | 2 | 3 {
+  if (stamps >= STAMPS_FOR_TIER[3]) return 3;
+  if (stamps >= STAMPS_FOR_TIER[2]) return 2;
+  return 1;
+}
+
+export interface RecruiterOffer {
+  current: JobSpec;
+  /** Next job up in the same family, if the player has earned it. */
+  upgrade: JobSpec | null;
+  /** Next job up in the same family that is still locked, with stamps still needed. */
+  locked: { job: JobSpec; stampsToGo: number } | null;
+  /** Other bot families the player can switch to, at their current tier. */
+  switches: JobSpec[];
+}
+
+export function recruiterOffer(family: BotFamily, tier: 1 | 2 | 3, stamps: number): RecruiterOffer {
+  const current = getJob(family, tier);
+  const earned = earnedTier(stamps);
+  let upgrade: JobSpec | null = null;
+  let locked: RecruiterOffer['locked'] = null;
+  if (tier < 3) {
+    const next = getJob(family, (tier + 1) as 2 | 3);
+    if (earned > tier) {
+      upgrade = next;
+    } else {
+      locked = { job: next, stampsToGo: Math.max(0, next.stampsNeeded - stamps) };
+    }
+  }
+  const switches = JOBS.filter((j) => j.family !== family && j.tier === tier);
+  return { current, upgrade, locked, switches };
 }

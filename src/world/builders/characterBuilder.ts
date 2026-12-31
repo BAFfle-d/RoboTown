@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MemorySpec, ResidentSpec } from '../types';
+import type { BotFamily, MemorySpec, ResidentSpec } from '../types';
 
 export interface AnimatedActor {
   root: THREE.Group;
@@ -31,11 +31,23 @@ function addContactShadow(parent: THREE.Group, radius: number, shadowTex: THREE.
   parent.add(disc);
 }
 
+export interface PlayerActor extends AnimatedActor {
+  /** Re-dress the player bot for its current job family and tier. */
+  setLook: (family: BotFamily, tier: 1 | 2 | 3) => void;
+}
+
+const FAMILY_ACCENT: Record<BotFamily, number> = {
+  explorer: 0x2f6ea8,
+  farmer: 0xd48c28,
+  medic: 0x439457,
+  lake: 0x2c98b5,
+};
+
 /**
  * Player character: Pip, the Friendly Robot Explorer
  * Composite 12-part procedural rig pivoted at bottom-center.
  */
-export function buildPlayerPip(shadowTex: THREE.CanvasTexture): AnimatedActor {
+export function buildPlayerPip(shadowTex: THREE.CanvasTexture): PlayerActor {
   const root = new THREE.Group();
   addContactShadow(root, 0.95, shadowTex);
 
@@ -164,6 +176,103 @@ export function buildPlayerPip(shadowTex: THREE.CanvasTexture): AnimatedActor {
   const rightLeg = buildLeg(1);
   body.add(leftLeg, rightLeg);
 
+  // --- Job gear: one hat per bot family, plus tier studs and a tier-3 glow ring ---
+  const gear: Record<BotFamily, THREE.Group> = {
+    explorer: new THREE.Group(),
+    farmer: new THREE.Group(),
+    medic: new THREE.Group(),
+    lake: new THREE.Group(),
+  };
+
+  // Explorer: ranger cap with a headlamp
+  {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), cobaltMat);
+    cap.position.y = 2.12;
+    cap.scale.set(1.08, 0.7, 1.05);
+    const bill = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.05, 16, 1, false, -Math.PI / 2, Math.PI), cobaltMat);
+    bill.position.set(0, 2.13, 0.3);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), eyeMat);
+    lamp.position.set(0, 2.3, 0.4);
+    gear.explorer.add(cap, bill, lamp);
+  }
+  // Farm bot: wide straw hat
+  {
+    const strawMat = new THREE.MeshStandardMaterial({ color: 0xe6c36a, roughness: 0.85 });
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.78, 0.05, 20), strawMat);
+    brim.position.y = 2.2;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 0.3, 16), strawMat);
+    crown.position.y = 2.36;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.07, 16), cobaltMat);
+    band.position.y = 2.26;
+    gear.farmer.add(brim, crown, band);
+  }
+  // Care bot: clinic cap with a white cross
+  {
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 0.2, 16), cobaltMat);
+    cap.position.y = 2.24;
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 0.06), whiteMat);
+    crossH.position.set(0, 2.25, 0.43);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.2, 0.06), whiteMat);
+    crossV.position.set(0, 2.25, 0.43);
+    gear.medic.add(cap, crossH, crossV);
+  }
+  // Water bot: sunny ducky-bill visor and a life ring
+  {
+    const duckMat = new THREE.MeshStandardMaterial({ color: 0xf4be2d, roughness: 0.4 });
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.06, 8, 20), duckMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = 2.12;
+    const bill = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), new THREE.MeshStandardMaterial({ color: 0xf08a24, roughness: 0.4 }));
+    bill.scale.set(1.3, 0.35, 1);
+    bill.position.set(0, 2.14, 0.48);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.09, 8, 20), new THREE.MeshStandardMaterial({ color: 0xff6b5a, roughness: 0.5 }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.88;
+    gear.lake.add(band, bill, ring);
+  }
+  for (const g of Object.values(gear)) {
+    g.visible = false;
+    body.add(g);
+  }
+
+  // Tier studs on the belt: one per job level
+  const studs: THREE.Mesh[] = [];
+  const studMat = new THREE.MeshStandardMaterial({ color: 0xf4be2d, roughness: 0.3, metalness: 0.6, emissive: 0x6b4a00, emissiveIntensity: 0.4 });
+  for (let i = 0; i < 3; i++) {
+    const stud = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), studMat);
+    const ang = (i - 1) * 0.42;
+    stud.position.set(Math.sin(ang) * 0.49, 0.88, Math.cos(ang) * 0.49);
+    studs.push(stud);
+    body.add(stud);
+  }
+
+  // Tier 3 glow ring at the feet
+  const glowRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.9, 1.08, 32),
+    new THREE.MeshBasicMaterial({ color: 0xf4be2d, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  glowRing.rotation.x = -Math.PI / 2;
+  glowRing.position.y = 0.05;
+  root.add(glowRing);
+
+  const setLook = (family: BotFamily, tier: 1 | 2 | 3) => {
+    cobaltMat.color.setHex(FAMILY_ACCENT[family]);
+    (Object.keys(gear) as BotFamily[]).forEach((f) => {
+      // The starter Explorer keeps Pip's original leaf-antenna look
+      gear[f].visible = f === family && !(f === 'explorer' && tier === 1);
+    });
+    studs.forEach((stud, i) => {
+      stud.visible = i < tier;
+    });
+    glowRing.visible = tier === 3;
+    // Higher tiers stand a little taller and prouder
+    const s = 1 + (tier - 1) * 0.07;
+    root.scale.set(s, s, s);
+    antenna.visible = family === 'explorer' && tier === 1;
+  };
+  setLook('explorer', 1);
+
   return {
     root,
     body,
@@ -175,6 +284,7 @@ export function buildPlayerPip(shadowTex: THREE.CanvasTexture): AnimatedActor {
     phase: 0,
     baseY: 0,
     happyTimer: 0,
+    setLook,
   };
 }
 
@@ -525,7 +635,7 @@ export function buildResident(spec: ResidentSpec, shadowTex: THREE.CanvasTexture
       body.add(eye);
     }
 
-    if (spec.archetype === 'mayor') {
+    if (spec.archetype === 'recruiter') {
       // Friendly brass top-hat cap
       const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.08, 16), accent);
       brim.position.y = 2.42;

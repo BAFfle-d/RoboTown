@@ -8,7 +8,7 @@ export type BookTab = 'journal' | 'tater-story' | 'coloring' | 'vet-story';
 
 export type ResidentArchetype =
   | 'scout'
-  | 'mayor'
+  | 'recruiter'
   | 'potatobot'
   | 'meow'
   | 'dogatron'
@@ -87,8 +87,39 @@ export interface LightingPreset {
   lampGlow: number;
 }
 
+/** Bot families the robo-recruiter can sign you up for. */
+export type BotFamily = 'explorer' | 'farmer' | 'medic' | 'lake';
+
+export interface JobSpec {
+  family: BotFamily;
+  tier: 1 | 2 | 3;
+  title: string;
+  botName: string;
+  duty: string;
+  /** Friend + memory stamps needed before Cogsworth can offer this tier. */
+  stampsNeeded: number;
+}
+
+export interface TrainStationSpec {
+  district: DistrictId;
+  name: string;
+  pos: Vec2;
+  facing: number;
+}
+
+export interface DuckyDockSpec {
+  id: string;
+  district: DistrictId;
+  name: string;
+  /** Spot on the bank where you board and get dropped off. */
+  pos: Vec2;
+  /** Spot in the water just off the dock where the RoboDucky waits. */
+  waterPos: Vec2;
+  facing: number;
+}
+
 export interface InteractableHint {
-  kind: 'resident' | 'memory' | 'landmark';
+  kind: 'resident' | 'memory' | 'landmark' | 'station' | 'dock';
   id: string;
   title: string;
   actionLabel: string;
@@ -118,4 +149,6 @@ export interface HudSnapshot {
   nearby: InteractableHint | null;
   toast: ToastMessage | null;
   isComplete: boolean;
+  job: { family: BotFamily; tier: 1 | 2 | 3 };
+  riding: 'none' | 'train' | 'ducky';
 }

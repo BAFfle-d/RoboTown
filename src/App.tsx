@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SanctuaryHud } from './components/SanctuaryHud';
 import { StatusModal } from './components/StatusModal';
 import { StoryBookModal } from './components/StoryBookModal';
 import { TitleOverlay } from './components/TitleOverlay';
-import { RoboTownEngine } from './world/RoboTownEngine';
+import { TouchControls, detectTouchDevice } from './components/TouchControls';
+import { DuckyPanel, RecruiterPanel, TrainPanel } from './components/TravelPanels';
+import { RoboTownEngine, type PanelRequest } from './world/RoboTownEngine';
 import type { BookTab, DistrictId, HudSnapshot, TimeOfDay } from './world/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -19,6 +21,8 @@ const INITIAL_HUD: HudSnapshot = {
   nearby: null,
   toast: null,
   isComplete: false,
+  job: { family: 'explorer', tier: 1 },
+  riding: 'none',
 };
 
 export default function App() {
@@ -27,9 +31,30 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [bookTab, setBookTab] = useState<BookTab | null>(null);
+  const [panel, setPanel] = useState<PanelRequest | null>(null);
+  const [isTouch, setIsTouch] = useState<boolean>(() => detectTouchDevice());
+
+  // Switch to touch controls the first time a finger touches the screen (covers touch laptops)
+  useEffect(() => {
+    if (isTouch) return;
+    const onPointer = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') setIsTouch(true);
+    };
+    window.addEventListener('pointerdown', onPointer);
+    return () => window.removeEventListener('pointerdown', onPointer);
+  }, [isTouch]);
+
+  const handleVirtualMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setVirtualMove(x, y);
+  }, []);
+  const handleVirtualJump = useCallback(() => {
+    engineRef.current?.triggerJump();
+  }, []);
 
   const bookTabRef = useRef<BookTab | null>(null);
   bookTabRef.current = bookTab;
+  const panelRef = useRef<PanelRequest | null>(null);
+  panelRef.current = panel;
 
   const hudModeRef = useRef(hud.mode);
   hudModeRef.current = hud.mode;
@@ -53,6 +78,9 @@ export default function App() {
       startImmediately ? 'playing' : 'title',
       (tab) => {
         setBookTab(tab);
+      },
+      (req) => {
+        setPanel(req);
       },
     );
     engineRef.current = engine;
@@ -79,6 +107,10 @@ export default function App() {
       }
 
       if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        if (panelRef.current) {
+          setPanel(null);
+          return;
+        }
         if (bookTabRef.current) {
           setBookTab(null);
           return;
@@ -116,11 +148,13 @@ export default function App() {
     setBookTab(tab);
   };
 
+  // Quick travel always rides the train, one hop at a time via Central RoboTown
   const handleTeleport = (id: DistrictId) => {
-    engineRef.current?.teleportToDistrict(id);
-    if (hud.mode === 'title') {
+    if (hud.mode !== 'playing') {
       engineRef.current?.setMode('playing');
     }
+    setBookTab(null);
+    engineRef.current?.travelTo(id);
   };
 
   const handleTimeOfDay = (tod: TimeOfDay) => {
@@ -138,13 +172,14 @@ export default function App() {
 
       {/* Title Screen over Live World Camera Tour */}
       {hud.mode === 'title' && !bookTab && (
-        <TitleOverlay onStart={handleStart} onOpenBook={handleOpenBook} />
+        <TitleOverlay onStart={handleStart} onOpenBook={handleOpenBook} isTouch={isTouch} />
       )}
 
       {/* Active Playing HUD */}
       {hud.mode === 'playing' && (
         <SanctuaryHud
           hud={hud}
+          isTouch={isTouch}
           onInteract={() => engineRef.current?.triggerInteract()}
           onOpenBook={handleOpenBook}
           onTeleport={handleTeleport}
@@ -152,7 +187,49 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.setMode('paused')}
           onDismissToast={() => engineRef.current?.dismissToast()}
+          onSkipRide={() => engineRef.current?.finishRide()}
         />
+      )}
+
+      {/* Train, RoboDucky and Cogsworth panels */}
+      {hud.mode === 'playing' && !bookTab && panel?.kind === 'train' && (
+        <TrainPanel
+          from={panel.from}
+          destinations={panel.destinations}
+          onClose={() => setPanel(null)}
+          onRide={(dest) => {
+            setPanel(null);
+            engineRef.current?.rideTrain(dest);
+          }}
+        />
+      )}
+      {hud.mode === 'playing' && !bookTab && panel?.kind === 'ducky' && (
+        <DuckyPanel
+          fromDock={panel.fromDock}
+          onClose={() => setPanel(null)}
+          onRide={(toDock) => {
+            setPanel(null);
+            engineRef.current?.rideDucky(panel.fromDock, toDock);
+          }}
+        />
+      )}
+      {hud.mode === 'playing' && !bookTab && panel?.kind === 'recruiter' && (
+        <RecruiterPanel
+          family={hud.job.family}
+          tier={hud.job.tier}
+          stamps={hud.greetedIds.length + hud.collectedMemoryIds.length}
+          onClose={() => setPanel(null)}
+          onChoose={(family, tier) => {
+            if (engineRef.current?.chooseJob(family, tier)) setPanel(null);
+          }}
+        />
+      )}
+
+      {/* Phone & tablet joystick + Hop button */}
+      {hud.mode === 'playing' && isTouch && !bookTab && (
+        <div className="fixed inset-0 z-[9] pointer-events-none">
+          <TouchControls onMove={handleVirtualMove} onJump={handleVirtualJump} />
+        </div>
       )}
 
       {/* Pause & Victory Status Modals */}

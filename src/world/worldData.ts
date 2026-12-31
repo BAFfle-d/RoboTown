@@ -1,10 +1,14 @@
 import type {
+  BotFamily,
   DistrictSpec,
+  DuckyDockSpec,
+  JobSpec,
   LightingPreset,
   MemorySpec,
   ObstacleCollider,
   ResidentSpec,
   TimeOfDay,
+  TrainStationSpec,
 } from './types';
 
 export const WORLD_RADIUS = 64;
@@ -79,16 +83,16 @@ export const RESIDENTS: ResidentSpec[] = [
   },
   {
     id: 'cogsworth',
-    name: 'Mayor Cogsworth',
-    role: 'Keeper of Memories',
+    name: 'Cogsworth',
+    role: 'Robo-Recruiter',
     district: 'plaza',
-    archetype: 'mayor',
+    archetype: 'recruiter',
     pos: { x: 4.8, z: -5.5 },
     facing: -0.6,
     primaryColor: '#f0e7d5',
     accentColor: '#c98830',
-    greetingLine: 'We care for Earth with devotion, kindness, and teamwork so humans will smile when they visit!',
-    funFact: 'Mayor Cogsworth keeps a gleaming brass notebook of Chicago’s favorite old park songs.',
+    greetingLine: 'Every robot here has a job that helps the planet. Come see me any time to learn a new one or upgrade your bot!',
+    funFact: 'Cogsworth knows every job a Friendly Robot can do, and which bot is built for it.',
   },
   {
     id: 'spudnik',
@@ -250,6 +254,72 @@ export const OBSTACLES: ObstacleCollider[] = [
   { id: 'robovet-clinic', x: 29, z: -23, radius: 5.6 },
   { id: 'robovet-gazebo', x: 36, z: -8, radius: 2.8 },
   { id: 'lighthouse', x: 31, z: 20, radius: 2.6 },
+];
+
+// --- Train: one platform per district. Central RoboTown is the hub. ---
+export const TRAIN_STATIONS: TrainStationSpec[] = [
+  { district: 'plaza', name: 'Central Station', pos: { x: -8.5, z: 10.5 }, facing: Math.PI },
+  { district: 'tatertown', name: 'TaterTown Stop', pos: { x: -17.5, z: -1.0 }, facing: Math.PI * 0.85 },
+  { district: 'robovet', name: 'RoboVet Stop', pos: { x: 17.5, z: -0.5 }, facing: -Math.PI * 0.85 },
+  { district: 'duckycove', name: 'Ducky Cove Stop', pos: { x: 4.5, z: 22.5 }, facing: 0.42 },
+];
+
+// --- RoboDucky river: the ring of water around the edge of RoboTown. ---
+export const RIVER_INNER = 54;
+export const RIVER_OUTER = 61;
+export const RIVER_MID = (RIVER_INNER + RIVER_OUTER) / 2;
+
+function dockAt(id: string, district: DuckyDockSpec['district'], name: string, angle: number): DuckyDockSpec {
+  const bank = RIVER_INNER - 2.6;
+  const water = RIVER_INNER + 1.2;
+  return {
+    id,
+    district,
+    name,
+    pos: { x: Math.cos(angle) * bank, z: Math.sin(angle) * bank },
+    waterPos: { x: Math.cos(angle) * water, z: Math.sin(angle) * water },
+    facing: Math.atan2(-Math.cos(angle), -Math.sin(angle)),
+  };
+}
+
+export const DUCKY_DOCKS: DuckyDockSpec[] = [
+  // Home dock sits at the foot of the Cove pier, where the RoboDuckies live
+  {
+    id: 'dock-cove',
+    district: 'duckycove',
+    name: 'Ducky Cove Pier',
+    pos: { x: 17.0, z: 24.6 },
+    waterPos: { x: 15.5, z: 28.8 },
+    facing: 0.3,
+  },
+  dockAt('dock-tater', 'tatertown', 'TaterTown Landing', Math.atan2(-12, -29) - 0.12),
+  dockAt('dock-north', 'plaza', 'North Prairie Landing', -Math.PI / 2),
+  dockAt('dock-vet', 'robovet', 'RoboVet Landing', Math.atan2(-14, 28) + 0.12),
+];
+
+// --- Jobs Cogsworth the robo-recruiter can offer ---
+export const STAMPS_FOR_TIER: Record<1 | 2 | 3, number> = { 1: 0, 2: 5, 3: 10 };
+
+export const BOT_FAMILIES: { id: BotFamily; label: string; color: string }[] = [
+  { id: 'explorer', label: 'Explorer Bots', color: '#2f6ea8' },
+  { id: 'farmer', label: 'Farm Bots', color: '#d48c28' },
+  { id: 'medic', label: 'Care Bots', color: '#439457' },
+  { id: 'lake', label: 'Water Bots', color: '#2c98b5' },
+];
+
+export const JOBS: JobSpec[] = [
+  { family: 'explorer', tier: 1, title: 'Trail Scout', botName: 'Scout Bot', duty: 'Walk the trails and say hi to everyone you meet.', stampsNeeded: 0 },
+  { family: 'explorer', tier: 2, title: 'Pathfinder', botName: 'Pathfinder Bot', duty: 'Map new trails and help lost critters find their way home.', stampsNeeded: 5 },
+  { family: 'explorer', tier: 3, title: 'Sanctuary Ranger', botName: 'Ranger Bot', duty: 'Watch over every district and keep the whole sanctuary safe.', stampsNeeded: 10 },
+  { family: 'farmer', tier: 1, title: 'Sprout Helper', botName: 'Sprout Bot', duty: 'Water the potato beds and count the new sprouts.', stampsNeeded: 0 },
+  { family: 'farmer', tier: 2, title: 'Harvest Hand', botName: 'Harvest Bot', duty: 'Dig up ripe potatoes and load them for the animals.', stampsNeeded: 5 },
+  { family: 'farmer', tier: 3, title: 'Field Planner', botName: 'Planner Bot', duty: 'Plan the fields so every animal on Earth gets fed.', stampsNeeded: 10 },
+  { family: 'medic', tier: 1, title: 'Clinic Helper', botName: 'Helper Bot', duty: 'Bring blankets and snacks to critters at the RoboVet Clinic.', stampsNeeded: 0 },
+  { family: 'medic', tier: 2, title: 'Paw Tech', botName: 'Paw Tech Bot', duty: 'Help fit gentle robot paws and tails on injured pets.', stampsNeeded: 5 },
+  { family: 'medic', tier: 3, title: 'RoboVet', botName: 'RoboVet Bot', duty: 'Lead the clinic and welcome new RoboPets to the family.', stampsNeeded: 10 },
+  { family: 'lake', tier: 1, title: 'Ripple Watcher', botName: 'Ripple Bot', duty: 'Check the water and wave to the RoboDuckies.', stampsNeeded: 0 },
+  { family: 'lake', tier: 2, title: 'River Guide', botName: 'River Bot', duty: 'Help RoboDuckies carry friends around the river.', stampsNeeded: 5 },
+  { family: 'lake', tier: 3, title: 'Lake Keeper', botName: 'Keeper Bot', duty: 'Keep the Great Lakes clean and sparkling for everyone.', stampsNeeded: 10 },
 ];
 
 export const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {

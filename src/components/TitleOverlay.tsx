@@ -4,9 +4,10 @@ import type { BookTab } from '../world/types';
 interface TitleOverlayProps {
   onStart: () => void;
   onOpenBook: (tab: BookTab) => void;
+  isTouch?: boolean;
 }
 
-export const TitleOverlay: React.FC<TitleOverlayProps> = ({ onStart, onOpenBook }) => {
+export const TitleOverlay: React.FC<TitleOverlayProps> = ({ onStart, onOpenBook, isTouch = false }) => {
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
       {/* Upper-left calm negative space anchor — keeps the central 3D sanctuary vista open */}
@@ -93,7 +94,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({ onStart, onOpenBook 
           className="px-4 py-1.5 rounded-full text-xs md:text-sm font-semibold tracking-wide text-[#faf6ee]"
           style={{ backgroundColor: 'rgba(24, 48, 40, 0.72)' }}
         >
-          WASD Move · Space Hop · F Say Hi · J Stories &amp; Coloring · Drag Camera
+          {isTouch
+            ? 'Left thumb: walk · Hop button · Drag to look · Pinch to zoom'
+            : 'WASD Move · Space Hop · F Say Hi · J Stories & Coloring · Drag Camera'}
         </p>
       </div>
     </div>

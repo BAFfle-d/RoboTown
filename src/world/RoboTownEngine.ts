@@ -1,27 +1,60 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildMemoryOrb, buildPlayerPip, buildResident, type AnimatedActor } from './builders/characterBuilder';
+import {
+  buildMemoryOrb,
+  buildPlayerPip,
+  buildResident,
+  type AnimatedActor,
+  type PlayerActor,
+} from './builders/characterBuilder';
 import { buildRoboTownEnvironment, type EnvHandles } from './builders/envBuilder';
 import { soundFx } from './audio';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
-import type { DistrictId, GameMode, HudSnapshot, TimeOfDay, ToastMessage } from './types';
+import type {
+  BotFamily,
+  DistrictId,
+  DuckyDockSpec,
+  GameMode,
+  HudSnapshot,
+  TimeOfDay,
+  ToastMessage,
+  Vec2,
+} from './types';
 import {
   DISTRICTS,
+  DUCKY_DOCKS,
   LIGHTING_PRESETS,
   MEMORIES,
   OBSTACLES,
   PLAYER_RADIUS,
   RESIDENTS,
+  TRAIN_STATIONS,
 } from './worldData';
 import {
   clampToPlayableArea,
+  duckyRoute,
+  earnedTier,
   getCurrentDistrict,
+  getJob,
   getNearestInteractable,
   groundHeightAt,
   isSanctuaryComplete,
+  nextTrainStop,
   normalizeAngleDiff,
+  pathLength,
   resolveObstacleCollision,
+  samplePath,
+  trainDestinationsFrom,
 } from './worldLogic';
+
+/** Panels the engine asks the React layer to open. */
+export type PanelRequest =
+  | { kind: 'train'; from: DistrictId; destinations: DistrictId[] }
+  | { kind: 'ducky'; fromDock: string }
+  | { kind: 'recruiter' };
+
+const TRAIN_RIDE_SECONDS = 1.4;
+const DUCKY_SPEED = 13;
 
 interface ParticleState {
   active: boolean;
@@ -49,6 +82,7 @@ export class RoboTownEngine {
   private container: HTMLElement;
   private onHudUpdate: (snap: HudSnapshot) => void;
   private onOpenStoryTab?: (tab: 'tater-story' | 'vet-story') => void;
+  private onOpenPanel?: (panel: PanelRequest) => void;
 
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
@@ -61,10 +95,12 @@ export class RoboTownEngine {
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
 
-  private pip!: AnimatedActor;
+  private pip!: PlayerActor;
   private residents: AnimatedActor[] = [];
   private memoryOrbs: Map<string, THREE.Group> = new Map();
   private extraDuckies: AnimatedActor[] = [];
+  /** The RoboDucky currently waiting at each landing (keyed by dock id). */
+  private dockDuckies = new Map<string, AnimatedActor>();
 
   private particleMesh!: THREE.InstancedMesh;
   private particles: ParticleState[] = [];
@@ -95,8 +131,13 @@ export class RoboTownEngine {
   private camPitch = 0.34;
   private camDist = 13.5;
   private isDragging = false;
+  private dragPointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  // Active canvas pointers (for two-finger pinch zoom on phones/tablets)
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartCamDist = 0;
   private camPosCur = new THREE.Vector3(0, 12, 32);
   private camLookCur = new THREE.Vector3(0, 3, -6);
 
@@ -106,20 +147,42 @@ export class RoboTownEngine {
   private activeToast: ToastMessage | null = null;
   private toastTimer = 0;
 
+  // Job (set only by Cogsworth the robo-recruiter)
+  private jobFamily: BotFamily = 'explorer';
+  private jobTier: 1 | 2 | 3 = 1;
+
+  // Travel
+  private riding: 'none' | 'train' | 'ducky' = 'none';
+  private trainTimer = 0;
+  private trainDest: DistrictId = 'plaza';
+  private trainFinalGoal: DistrictId = 'plaza';
+  private trainMoved = false;
+  private duckyPath: Vec2[] = [];
+  private duckyS = 0;
+  private duckyLen = 0;
+  private duckyFrom: DuckyDockSpec | null = null;
+  private duckyTo: DuckyDockSpec | null = null;
+  private duckyActor: AnimatedActor | null = null;
+
   // Inputs
   private keys = new Set<string>();
   private pendingJump = false;
+  // On-screen joystick input (-1..1). y < 0 means forward.
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
 
   constructor(
     container: HTMLElement,
     onHudUpdate: (snap: HudSnapshot) => void,
     initialMode: GameMode = 'title',
     onOpenStoryTab?: (tab: 'tater-story' | 'vet-story') => void,
+    onOpenPanel?: (panel: PanelRequest) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.mode = initialMode;
     this.onOpenStoryTab = onOpenStoryTab;
+    this.onOpenPanel = onOpenPanel;
 
     this.initScene();
     this.attachEvents();
@@ -236,6 +299,23 @@ export class RoboTownEngine {
       this.extraDuckies.push(duck);
     }
 
+    // One rideable RoboDucky waiting at every river landing
+    const quackers = RESIDENTS.find((r) => r.id === 'quackers')!;
+    for (const dock of DUCKY_DOCKS) {
+      const duck = buildResident(
+        { ...quackers, id: `ride-duck-${dock.id}`, isAquatic: false, orbitRadius: undefined, orbitSpeed: undefined, pos: dock.waterPos, facing: dock.facing },
+        this.textures.shadowDisc,
+      );
+      if (duck.haloRing) duck.haloRing.visible = false;
+      duck.spec = undefined; // ride duckies are not greetable residents
+      duck.root.scale.setScalar(1.25);
+      duck.baseY = 0.05;
+      duck.root.position.set(dock.waterPos.x, duck.baseY, dock.waterPos.z);
+      duck.root.rotation.y = dock.facing;
+      this.scene.add(duck.root);
+      this.dockDuckies.set(dock.id, duck);
+    }
+
     // 8 Floating Memory Orbs
     for (const mem of MEMORIES) {
       const orb = buildMemoryOrb(mem);
@@ -314,29 +394,81 @@ export class RoboTownEngine {
   private handleBlur = () => {
     this.keys.clear();
     this.isDragging = false;
+    this.dragPointerId = null;
+    this.activePointers.clear();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
   };
 
   private handlePointerDown = (e: PointerEvent) => {
     if (this.mode !== 'playing') return;
-    this.isDragging = true;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     soundFx.unlock();
+
+    if (this.activePointers.size === 2) {
+      // Second finger down: switch from camera drag to pinch zoom
+      const [a, b] = Array.from(this.activePointers.values());
+      this.pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      this.pinchStartCamDist = this.camDist;
+      this.isDragging = false;
+      this.dragPointerId = null;
+      return;
+    }
+
+    if (this.activePointers.size === 1) {
+      this.isDragging = true;
+      this.dragPointerId = e.pointerId;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
   };
 
   private handlePointerMove = (e: PointerEvent) => {
-    if (!this.isDragging || this.mode !== 'playing') return;
+    if (this.mode !== 'playing') return;
+    if (this.activePointers.has(e.pointerId)) {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+      const [a, b] = Array.from(this.activePointers.values());
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      this.camDist = THREE.MathUtils.clamp(this.pinchStartCamDist * (this.pinchStartDist / d), 7.5, 24);
+      return;
+    }
+
+    if (!this.isDragging || e.pointerId !== this.dragPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.camYaw -= dx * 0.0065;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.14, 0.92);
+    const touchBoost = e.pointerType === 'touch' ? 1.35 : 1;
+    this.camYaw -= dx * 0.0065 * touchBoost;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045 * touchBoost, 0.14, 0.92);
   };
 
-  private handlePointerUp = () => {
-    this.isDragging = false;
+  private handlePointerUp = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) this.pinchStartDist = 0;
+    if (e.pointerId === this.dragPointerId || this.activePointers.size === 0) {
+      this.isDragging = false;
+      this.dragPointerId = null;
+    }
   };
+
+  /** On-screen joystick for phones and tablets. x: -1 left .. 1 right, y: -1 forward .. 1 back. */
+  public setVirtualMove(x: number, y: number) {
+    const len = Math.hypot(x, y);
+    const scale = len > 1 ? 1 / len : 1;
+    this.virtualMoveX = x * scale;
+    this.virtualMoveY = y * scale;
+  }
+
+  /** On-screen Hop button. */
+  public triggerJump() {
+    if (this.mode !== 'playing') return;
+    soundFx.unlock();
+    this.pendingJump = true;
+  }
 
   private handleWheel = (e: WheelEvent) => {
     if (this.mode !== 'playing') return;
@@ -357,6 +489,9 @@ export class RoboTownEngine {
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    // Stop the browser from scrolling or zooming the page when fingers drag the 3D view
+    canvas.style.touchAction = 'none';
     canvas.addEventListener('wheel', this.handleWheel, { passive: true });
     canvas.addEventListener('webglcontextlost', this.handleContextLost);
   }
@@ -366,6 +501,8 @@ export class RoboTownEngine {
     document.body.dataset.state = nextMode === 'victory' ? 'gameover' : nextMode;
     if (nextMode === 'playing') {
       this.keys.clear();
+      this.virtualMoveX = 0;
+      this.virtualMoveY = 0;
       soundFx.unlock();
     }
     this.pushHud(true);
@@ -384,23 +521,20 @@ export class RoboTownEngine {
     return next;
   }
 
-  public teleportToDistrict(id: DistrictId) {
-    const spec = DISTRICTS.find((d) => d.id === id);
-    if (!spec) return;
-    this.playerX = spec.spawnPos.x;
-    this.playerZ = spec.spawnPos.z;
+  /** Drop the player at a spot instantly and snap the camera behind them. */
+  private placePlayer(x: number, z: number, facing: number, burst = true) {
+    this.playerX = x;
+    this.playerZ = z;
     this.playerY = groundHeightAt(this.playerX, this.playerZ);
     this.playerVy = 0;
-    this.playerYaw = spec.spawnFacing;
-    this.camYaw = Math.atan2(
-      Math.sin(spec.spawnFacing + Math.PI),
-      Math.cos(spec.spawnFacing + Math.PI),
-    );
+    this.grounded = true;
+    this.playerYaw = facing;
+    this.camYaw = Math.atan2(Math.sin(facing + Math.PI), Math.cos(facing + Math.PI));
     this.camPitch = 0.32;
     this.pip.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.pip.root.rotation.y = this.playerYaw;
 
-    // Snap camera immediately behind Pip so quick-travel never clips through scenery
+    // Snap camera immediately behind Pip so travel never clips through scenery
     const horizDist = Math.cos(this.camPitch) * this.camDist;
     const vertDist = Math.sin(this.camPitch) * this.camDist;
     const cx = this.playerX + Math.sin(this.camYaw) * horizDist;
@@ -411,13 +545,208 @@ export class RoboTownEngine {
     this.camera.position.copy(this.camPosCur);
     this.camera.lookAt(this.camLookCur);
 
-    this.spawnBurst(this.playerX, this.playerY + 1.4, this.playerZ, 0x8fd0ef, 10);
+    if (burst) this.spawnBurst(this.playerX, this.playerY + 1.4, this.playerZ, 0x8fd0ef, 10);
     this.pushHud(true);
+  }
+
+  /** Instantly place the player at a district's spawn point (used for restart). */
+  public teleportToDistrict(id: DistrictId) {
+    const spec = DISTRICTS.find((d) => d.id === id);
+    if (!spec) return;
+    this.cancelRide();
+    this.placePlayer(spec.spawnPos.x, spec.spawnPos.z, spec.spawnFacing);
+  }
+
+  /** The district whose train platform the player would leave from. */
+  private currentTrainDistrict(): DistrictId {
+    return getCurrentDistrict(this.playerX, this.playerZ);
+  }
+
+  /**
+   * Quick-travel by train. The train only goes one hop at a time:
+   * outer districts connect to Central RoboTown, and Central connects to all of them.
+   * Asking for a district two hops away rides to Central first.
+   */
+  public travelTo(goal: DistrictId) {
+    if (this.mode !== 'playing' || this.riding !== 'none') return;
+    const from = this.currentTrainDistrict();
+    if (from === goal) {
+      // Already here: walk over to this district's platform
+      const st = TRAIN_STATIONS.find((t) => t.district === goal);
+      if (st) this.placePlayer(st.pos.x + Math.sin(st.facing) * 3, st.pos.z + Math.cos(st.facing) * 3, st.facing);
+      return;
+    }
+    this.rideTrain(nextTrainStop(from, goal), goal);
+  }
+
+  /** Ride the train one hop to `dest`. `finalGoal` is where the player is ultimately headed. */
+  public rideTrain(dest: DistrictId, finalGoal: DistrictId = dest) {
+    if (this.mode !== 'playing' || this.riding !== 'none') return;
+    const from = this.currentTrainDistrict();
+    // Enforce one hop: anything farther goes via Central
+    const stop = nextTrainStop(from, dest);
+    this.riding = 'train';
+    this.trainDest = stop;
+    this.trainFinalGoal = finalGoal;
+    this.trainTimer = TRAIN_RIDE_SECONDS;
+    this.trainMoved = false;
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    soundFx.playHop();
+    this.pushHud(true);
+  }
+
+  private updateTrainRide(dt: number) {
+    this.trainTimer -= dt;
+    // Halfway through the ride the doors open at the new platform
+    if (!this.trainMoved && this.trainTimer <= TRAIN_RIDE_SECONDS / 2) {
+      this.trainMoved = true;
+      const st = TRAIN_STATIONS.find((t) => t.district === this.trainDest);
+      if (st) {
+        this.placePlayer(st.pos.x + Math.sin(st.facing) * 3, st.pos.z + Math.cos(st.facing) * 3, st.facing);
+      }
+    }
+    if (this.trainTimer <= 0) {
+      this.riding = 'none';
+      const here = DISTRICTS.find((d) => d.id === this.trainDest);
+      const goal = DISTRICTS.find((d) => d.id === this.trainFinalGoal);
+      const needsChange = this.trainFinalGoal !== this.trainDest;
+      soundFx.playLand();
+      this.showToast({
+        title: `All off at ${here?.name ?? 'the platform'}`,
+        body: needsChange
+          ? `The train goes one stop at a time. Change trains here for ${goal?.shortName ?? 'your stop'}.`
+          : (here?.description ?? ''),
+        accent: here?.color ?? '#2f6ea8',
+      });
+    }
+  }
+
+  /** Board the RoboDucky at `fromDockId` and swim around the river to `toDockId`. */
+  public rideDucky(fromDockId: string, toDockId: string) {
+    if (this.mode !== 'playing' || this.riding !== 'none' || fromDockId === toDockId) return;
+    const from = DUCKY_DOCKS.find((d) => d.id === fromDockId);
+    const to = DUCKY_DOCKS.find((d) => d.id === toDockId);
+    const duck = this.dockDuckies.get(fromDockId);
+    if (!from || !to || !duck) return;
+    this.duckyFrom = from;
+    this.duckyTo = to;
+    this.duckyActor = duck;
+    this.duckyPath = duckyRoute(from, to);
+    this.duckyLen = pathLength(this.duckyPath);
+    this.duckyS = 0;
+    this.riding = 'ducky';
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    soundFx.playResidentGreeting('ducky');
+    this.pushHud(true);
+  }
+
+  /** Skip to the end of whatever ride is running. */
+  public finishRide() {
+    if (this.riding === 'ducky') {
+      this.duckyS = this.duckyLen;
+    } else if (this.riding === 'train') {
+      if (!this.trainMoved) this.trainTimer = TRAIN_RIDE_SECONDS / 2;
+      else this.trainTimer = 0;
+    }
+  }
+
+  private cancelRide() {
+    if (this.riding === 'ducky' && this.duckyActor && this.duckyFrom) {
+      // Send the ducky home to the landing it came from
+      this.duckyActor.root.position.set(this.duckyFrom.waterPos.x, this.duckyActor.baseY, this.duckyFrom.waterPos.z);
+      this.duckyActor.root.rotation.y = this.duckyFrom.facing;
+    }
+    this.riding = 'none';
+    this.duckyActor = null;
+  }
+
+  private updateDuckyRide(dt: number) {
+    const duck = this.duckyActor;
+    if (!duck || !this.duckyTo || !this.duckyFrom) {
+      this.riding = 'none';
+      return;
+    }
+    this.duckyS += DUCKY_SPEED * dt;
+    const p = samplePath(this.duckyPath, this.duckyS);
+    const bob = Math.sin(this.elapsed * 3.2) * 0.08;
+    duck.root.position.set(p.x, duck.baseY + bob, p.z);
+    duck.root.rotation.y += normalizeAngleDiff(p.heading, duck.root.rotation.y) * (1 - Math.exp(-8 * dt));
+
+    // Ride on the ducky's back
+    this.playerX = p.x;
+    this.playerZ = p.z;
+    this.playerY = duck.baseY + 0.95 + bob;
+    this.playerYaw = duck.root.rotation.y;
+    this.pip.root.position.set(this.playerX, this.playerY, this.playerZ);
+    this.pip.root.rotation.y = this.playerYaw;
+    // Keep the camera trailing behind the ducky
+    this.camYaw += normalizeAngleDiff(this.playerYaw + Math.PI, this.camYaw) * (1 - Math.exp(-2.5 * dt));
+
+    if (this.duckyS >= this.duckyLen || p.done) {
+      const to = this.duckyTo;
+      const from = this.duckyFrom;
+      // The ducky you rode stays parked at the new landing so you can ride it again.
+      // The ducky that was waiting there swims back to cover the landing you left.
+      const waiting = this.dockDuckies.get(to.id);
+      duck.root.position.set(to.waterPos.x, duck.baseY, to.waterPos.z);
+      duck.root.rotation.y = to.facing;
+      this.dockDuckies.set(to.id, duck);
+      if (waiting && waiting !== duck) {
+        waiting.root.position.set(from.waterPos.x, waiting.baseY, from.waterPos.z);
+        waiting.root.rotation.y = from.facing;
+        this.dockDuckies.set(from.id, waiting);
+      }
+      this.riding = 'none';
+      this.duckyActor = null;
+      const landFacing = Math.atan2(to.pos.x - to.waterPos.x, to.pos.z - to.waterPos.z);
+      this.placePlayer(to.pos.x, to.pos.z, landFacing, true);
+      soundFx.playLand();
+      this.showToast({
+        title: `Quack! Dropped off at ${to.name}`,
+        body: 'Your RoboDucky will wait right here at the landing whenever you want another ride.',
+        accent: '#f4be2d',
+      });
+    }
+  }
+
+  // --- Jobs: Cogsworth the robo-recruiter is the only one who changes your bot ---
+
+  private stampCount(): number {
+    return this.greetedIds.size + this.collectedMemoryIds.size;
+  }
+
+  /**
+   * Take a job Cogsworth offered: the next tier in your family, or the same tier in another family.
+   * Returns false if the job isn't on offer yet.
+   */
+  public chooseJob(family: BotFamily, tier: 1 | 2 | 3): boolean {
+    const earned = earnedTier(this.stampCount());
+    const isUpgrade = family === this.jobFamily && tier === this.jobTier + 1;
+    const isSwitch = family !== this.jobFamily && tier === this.jobTier;
+    if (tier > earned || !(isUpgrade || isSwitch)) return false;
+    this.jobFamily = family;
+    this.jobTier = tier;
+    this.pip.setLook(family, tier);
+    this.pip.happyTimer = 0.9;
+    this.spawnBurst(this.playerX, this.playerY + 1.6, this.playerZ, 0xf4be2d, 18);
+    soundFx.playMemoryCollect();
+    const job = getJob(family, tier);
+    this.showToast({
+      title: isUpgrade ? `Upgraded! You're a ${job.botName}` : `New job: ${job.title}`,
+      body: job.duty,
+      accent: '#c98830',
+    });
+    return true;
   }
 
   public resetProgress() {
     this.greetedIds.clear();
     this.collectedMemoryIds.clear();
+    this.jobFamily = 'explorer';
+    this.jobTier = 1;
+    this.pip.setLook('explorer', 1);
     this.memoryOrbs.forEach((orb) => {
       orb.visible = true;
     });
@@ -436,14 +765,28 @@ export class RoboTownEngine {
   }
 
   public triggerInteract() {
+    if (this.mode !== 'playing' || this.riding !== 'none') return;
     const near = getNearestInteractable(
       { x: this.playerX, z: this.playerZ },
       RESIDENTS,
       MEMORIES,
       this.collectedMemoryIds,
       this.greetedIds,
+      TRAIN_STATIONS,
+      DUCKY_DOCKS,
     );
     if (!near) return;
+
+    if (near.kind === 'station') {
+      const from = near.id as DistrictId;
+      this.onOpenPanel?.({ kind: 'train', from, destinations: trainDestinationsFrom(from) });
+      return;
+    }
+
+    if (near.kind === 'dock') {
+      this.onOpenPanel?.({ kind: 'ducky', fromDock: near.id });
+      return;
+    }
 
     if (near.kind === 'memory') {
       const mem = MEMORIES.find((m) => m.id === near.id);
@@ -472,6 +815,11 @@ export class RoboTownEngine {
       }
       this.pip.happyTimer = 0.7;
       soundFx.playResidentGreeting(res.archetype);
+
+      if (res.archetype === 'recruiter') {
+        // Cogsworth always opens the job board; this is the only place bots get upgraded
+        this.onOpenPanel?.({ kind: 'recruiter' });
+      }
 
       const storyTab =
         res.district === 'tatertown'
@@ -578,6 +926,17 @@ export class RoboTownEngine {
       return;
     }
 
+    if (this.riding === 'train') {
+      this.updateTrainRide(dt);
+      this.pendingJump = false;
+      return;
+    }
+    if (this.riding === 'ducky') {
+      this.updateDuckyRide(dt);
+      this.pendingJump = false;
+      return;
+    }
+
     // Read movement input
     let ix = 0;
     let iz = 0;
@@ -590,8 +949,13 @@ export class RoboTownEngine {
     if (this.keys.has('KeyQ')) this.camYaw += 1.65 * dt;
     if (this.keys.has('KeyE')) this.camYaw -= 1.65 * dt;
 
+    // Blend in the on-screen joystick (analog: a light push walks, a full push runs)
+    ix += this.virtualMoveX;
+    iz += this.virtualMoveY;
+
     const inputLen = Math.hypot(ix, iz);
-    if (inputLen > 0) {
+    if (inputLen > 0.08) {
+      const strength = Math.min(1, inputLen);
       ix /= inputLen;
       iz /= inputLen;
 
@@ -603,7 +967,7 @@ export class RoboTownEngine {
 
       const moveX = rightX * ix - fwdX * iz;
       const moveZ = rightZ * ix - fwdZ * iz;
-      const speed = 10.5;
+      const speed = 10.5 * strength;
 
       let nx = this.playerX + moveX * speed * dt;
       let nz = this.playerZ + moveZ * speed * dt;
@@ -745,6 +1109,14 @@ export class RoboTownEngine {
     updateActorList(this.residents);
     updateActorList(this.extraDuckies);
 
+    // Waiting ride duckies bob gently at their landings
+    let di = 0;
+    this.dockDuckies.forEach((duck) => {
+      di += 1;
+      if (duck === this.duckyActor) return;
+      duck.root.position.y = duck.baseY + Math.sin(this.elapsed * 2.2 + di) * 0.07;
+    });
+
     // Animate memory orbs
     this.memoryOrbs.forEach((orb, id) => {
       if (!orb.visible) return;
@@ -831,13 +1203,15 @@ export class RoboTownEngine {
     this.lastHudPush = now;
 
     const nearby =
-      this.mode === 'playing'
+      this.mode === 'playing' && this.riding === 'none'
         ? getNearestInteractable(
             { x: this.playerX, z: this.playerZ },
             RESIDENTS,
             MEMORIES,
             this.collectedMemoryIds,
             this.greetedIds,
+            TRAIN_STATIONS,
+            DUCKY_DOCKS,
           )
         : null;
 
@@ -859,6 +1233,8 @@ export class RoboTownEngine {
         RESIDENTS.length,
         MEMORIES.length,
       ),
+      job: { family: this.jobFamily, tier: this.jobTier },
+      riding: this.riding,
     });
   }
 
@@ -918,6 +1294,7 @@ export class RoboTownEngine {
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     canvas.removeEventListener('wheel', this.handleWheel);
     canvas.removeEventListener('webglcontextlost', this.handleContextLost);
     this.textures.dispose();
