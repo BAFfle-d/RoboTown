@@ -1,0 +1,6 @@
+{
+  "name": "RoboTown Sanctuary",
+  "description": "Explore RoboTown, a whimsical post-human Earth sanctuary cared for by Friendly Robots, Potatobots, Meow Meow, Dogatrons, and Great Lakes RoboDuckies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

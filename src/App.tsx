@@ -1,0 +1,184 @@
+import { useEffect, useRef, useState } from 'react';
+import { SanctuaryHud } from './components/SanctuaryHud';
+import { StatusModal } from './components/StatusModal';
+import { StoryBookModal } from './components/StoryBookModal';
+import { TitleOverlay } from './components/TitleOverlay';
+import { RoboTownEngine } from './world/RoboTownEngine';
+import type { BookTab, DistrictId, HudSnapshot, TimeOfDay } from './world/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  mode: 'title',
+  district: 'plaza',
+  playerX: 0,
+  playerZ: 14,
+  playerYaw: Math.PI,
+  greetedIds: [],
+  collectedMemoryIds: [],
+  timeOfDay: 'morning',
+  muted: false,
+  nearby: null,
+  toast: null,
+  isComplete: false,
+};
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<RoboTownEngine | null>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [bookTab, setBookTab] = useState<BookTab | null>(null);
+
+  const bookTabRef = useRef<BookTab | null>(null);
+  bookTabRef.current = bookTab;
+
+  const hudModeRef = useRef(hud.mode);
+  hudModeRef.current = hud.mode;
+
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const startImmediately = params.get('autostart') === '1';
+    document.body.dataset.state = startImmediately ? 'playing' : 'title';
+
+    const engine = new RoboTownEngine(
+      mount,
+      (snap) => {
+        setHud(snap);
+        document.body.dataset.playerX = snap.playerX.toFixed(1);
+        document.body.dataset.playerZ = snap.playerZ.toFixed(1);
+        document.body.dataset.district = snap.district;
+      },
+      startImmediately ? 'playing' : 'title',
+      (tab) => {
+        setBookTab(tab);
+      },
+    );
+    engineRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      if (e.code === 'KeyM' && !e.repeat) {
+        engineRef.current?.toggleMute();
+        return;
+      }
+
+      if (e.code === 'KeyJ' && !e.repeat) {
+        e.preventDefault();
+        setBookTab((cur) => (cur ? null : 'journal'));
+        return;
+      }
+
+      if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        if (bookTabRef.current) {
+          setBookTab(null);
+          return;
+        }
+        const curMode = hudModeRef.current;
+        if (curMode === 'playing') {
+          engineRef.current?.setMode('paused');
+        } else if (curMode === 'paused') {
+          engineRef.current?.setMode('playing');
+        }
+        return;
+      }
+
+      if (
+        hudModeRef.current === 'title' &&
+        !bookTabRef.current &&
+        (e.code === 'Enter' || e.code === 'Space')
+      ) {
+        e.preventDefault();
+        engineRef.current?.setMode('playing');
+      }
+    };
+
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  const handleStart = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    engineRef.current?.setMode('playing');
+  };
+
+  const handleOpenBook = (tab: BookTab) => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setBookTab(tab);
+  };
+
+  const handleTeleport = (id: DistrictId) => {
+    engineRef.current?.teleportToDistrict(id);
+    if (hud.mode === 'title') {
+      engineRef.current?.setMode('playing');
+    }
+  };
+
+  const handleTimeOfDay = (tod: TimeOfDay) => {
+    engineRef.current?.setTimeOfDay(tod);
+  };
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden">
+      {/* Isolated WebGL canvas mount container */}
+      <div
+        ref={canvasMountRef}
+        className="fixed inset-0 w-full h-full"
+        data-testid="robotown-canvas"
+      />
+
+      {/* Title Screen over Live World Camera Tour */}
+      {hud.mode === 'title' && !bookTab && (
+        <TitleOverlay onStart={handleStart} onOpenBook={handleOpenBook} />
+      )}
+
+      {/* Active Playing HUD */}
+      {hud.mode === 'playing' && (
+        <SanctuaryHud
+          hud={hud}
+          onInteract={() => engineRef.current?.triggerInteract()}
+          onOpenBook={handleOpenBook}
+          onTeleport={handleTeleport}
+          onTimeOfDay={handleTimeOfDay}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+          onPause={() => engineRef.current?.setMode('paused')}
+          onDismissToast={() => engineRef.current?.dismissToast()}
+        />
+      )}
+
+      {/* Pause & Victory Status Modals */}
+      {(hud.mode === 'paused' || hud.mode === 'victory') && !bookTab && (
+        <StatusModal
+          kind={hud.mode === 'victory' ? 'victory' : 'paused'}
+          greetedCount={hud.greetedIds.length}
+          memoryCount={hud.collectedMemoryIds.length}
+          onResume={() => engineRef.current?.setMode('playing')}
+          onRestart={() => engineRef.current?.resetProgress()}
+          onReturnTitle={() => engineRef.current?.setMode('title')}
+          onOpenColoring={() => setBookTab('coloring')}
+        />
+      )}
+
+      {/* Unified Stories, Field Journal & Interactive Coloring Book Modal */}
+      {bookTab && (
+        <StoryBookModal
+          activeTab={bookTab}
+          onTabChange={setBookTab}
+          onClose={() => setBookTab(null)}
+          greetedIds={hud.greetedIds}
+          collectedMemoryIds={hud.collectedMemoryIds}
+          onTeleport={handleTeleport}
+        />
+      )}
+    </main>
+  );
+}
